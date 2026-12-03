@@ -20,7 +20,13 @@ An interactive 3D anatomical, histological (tissue/cellular), and biochemical (m
 3. **Zoom into Tissue & Molecular Levels:**
    - **Keep scrolling in** past close-up range on any structure (watch the bottom-center microscope dive meter fill), **double-click** any 3D structure, or click **Zoom to Tissue** / **Zoom to Molecular** in the right inspector or top scale bar.
    - **Scroll out** past outer range or press **`Esc`** to ascend back (`Molecular → Tissue → Macro Eyeball`).
-4. **Live Physiological Controls & `three.json` Export:**
+4. **Live Physiological & Ocular Pathology Simulations:**
    - Switch between **Sagittal Cutaway**, **Whole Eye**, and **Exploded** dissection modes.
    - Adjust **Pupil Light Reflex** (`2.0 – 8.0 mm`) and **Lens Accommodation** (`15 – 30 D`) in real time.
+   - Simulate 5 common ocular conditions with a **Progression / Severity** slider and multi-scale mechanism cards:
+     - **Vitreous Floaters & PVD** (syneresis, collagen clumps, retinal shadows, Weiss ring, detached posterior hyaloid)
+     - **Cataract** (nuclear sclerosis, radial cortical spokes, scattered light rays)
+     - **Retinal Detachment** (horseshoe tear, traction strand, subretinal fluid, undulating bullous retina)
+     - **Epiretinal Membrane** (glistening cellophane maculopathy, radial striae, tortuous vessels)
+     - **Macular Hole** (cystoid cuff, full-thickness foveal defect, VMT cone, operculum)
    - Click **Export three.json** in the bottom bar to export the live Three.js `ObjectLoader` JSON scene.

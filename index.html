@@ -84,6 +84,28 @@
         </div>
         <input id="slider-accom" type="range" min="0" max="1" step="0.01" value="0.18" />
       </div>
+
+      <div class="slider-row" style="margin-top:9px; padding-top:8px; border-top:1px solid rgba(148,163,184,0.16);">
+        <div class="section-heading" style="margin-bottom:6px;">
+          <span>Pathology Simulation</span>
+          <span id="val-pathology" style="font-family:monospace; color:#fbbf24; text-transform:none; letter-spacing:0;">Healthy</span>
+        </div>
+        <div class="pathology-grid">
+          <button class="seg-btn path-active" data-pathology="none">Healthy</button>
+          <button class="seg-btn" data-pathology="pvd">Floaters / PVD</button>
+          <button class="seg-btn" data-pathology="cataract">Cataract</button>
+          <button class="seg-btn" data-pathology="retinal_detachment">Retinal Detach.</button>
+          <button class="seg-btn" data-pathology="epiretinal_membrane">Epiretinal Memb.</button>
+          <button class="seg-btn" data-pathology="macular_hole">Macular Hole</button>
+        </div>
+        <div class="slider-row" style="margin-top:7px;">
+          <div class="slider-label">
+            <span>Progression / Severity</span>
+            <span id="val-pathology-pct" style="font-family:monospace; color:#fbbf24;">0%</span>
+          </div>
+          <input id="slider-pathology" type="range" min="0" max="1" step="0.01" value="0" style="accent-color:#fbbf24;" />
+        </div>
+      </div>
     </div>
 
     <div class="dock-section" style="padding-bottom:6px; border-bottom:none;">
