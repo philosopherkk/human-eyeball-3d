@@ -1,6 +1,6 @@
 :root {
   --bg-deep: #050914;
-  --panel-bg: rgba(11, 18, 33, 0.80);
+  --panel-bg: rgba(10, 16, 30, 0.88);
   --panel-border: rgba(148, 163, 184, 0.16);
   --panel-highlight: rgba(56, 189, 248, 0.35);
   --text-main: #f1f5f9;
@@ -40,8 +40,9 @@ body {
   z-index: 5;
   pointer-events: none;
   opacity: 0;
+  will-change: opacity;
   background: radial-gradient(circle at center, transparent 15%, rgba(56, 189, 248, 0.25) 60%, #030712 95%);
-  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.20s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 #dive-overlay.active {
@@ -51,8 +52,8 @@ body {
 /* Glassmorphic Scientific Panels */
 .glass-panel {
   background: var(--panel-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
@@ -70,6 +71,7 @@ body {
   justify-content: space-between;
   gap: 12px;
   pointer-events: none;
+  contain: layout style;
 }
 
 #top-bar > * {
@@ -192,6 +194,7 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style;
 }
 
 .dock-section {
@@ -432,6 +435,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style;
 }
 
 #inspector-scroll {
@@ -637,6 +641,8 @@ input[type="range"] {
 /* Floating Cursor Raycast Tooltip */
 #cursor-tooltip {
   position: fixed;
+  left: 0;
+  top: 0;
   z-index: 30;
   pointer-events: none;
   padding: 8px 12px;
@@ -646,7 +652,7 @@ input[type="range"] {
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
   max-width: 260px;
   opacity: 0;
-  transform: translate(16px, 16px);
+  will-change: transform, opacity;
   transition: opacity 0.10s ease;
 }
 
@@ -725,6 +731,7 @@ input[type="range"] {
   align-items: center;
   gap: 6px;
   padding: 7px 12px;
+  contain: layout style;
 }
 
 .ctrl-btn {
