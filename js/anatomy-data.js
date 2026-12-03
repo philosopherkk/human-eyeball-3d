@@ -1056,5 +1056,92 @@ window.EYEBALL_ANATOMY = {
         ]
       }
     }
+  },
+
+  pathologies: {
+    none: {
+      id: "none",
+      name: "Healthy Eye (Normal)",
+      shortName: "Healthy",
+      color: "#38bdf8",
+      targetStructure: "retina",
+      defaultSeverity: 0,
+      focusTarget: [0, 0, 0],
+      cameraPos: [3.25, 1.25, 4.15],
+      stages: ["Normal Optical Media & Attached Retina"],
+      symptoms: "Clear visual axis, crisp foveal focus, intact vitreous–retina interface.",
+      macroMechanism: "Transparent cornea, lens, and vitreous focus light directly onto the attached Fovea Centralis.",
+      microMechanism: "Regular corneal collagen lattice, soluble α/β/γ-crystallins, and hydrated hyaluronan–collagen vitreous gel."
+    },
+    pvd: {
+      id: "pvd",
+      name: "Vitreous Floaters & PVD",
+      shortName: "Floaters / PVD",
+      color: "#fbbf24",
+      targetStructure: "vitreous",
+      defaultSeverity: 0.76,
+      focusTarget: [-0.08, -0.10, -0.25],
+      cameraPos: [1.95, 0.55, 1.85],
+      stages: ["Healthy Gel", "Syneresis & Floaters", "Early Detachment", "Complete PVD + Weiss Ring"],
+      symptoms: "Moving dark spots, cobwebs, or a ring-shaped floater (Weiss ring); brief peripheral light flashes (photopsia) during detachment.",
+      macroMechanism: "Liquefied vitreous pockets collapse into drifting collagen clumps that cast shadows on the retina while the posterior hyaloid cortex peels away from the retina and optic disc.",
+      microMechanism: "Molecular dissociation of Hyaluronan from Type II/IX/XI collagen removes steric spacing, allowing bare collagen fibrils to cross-link and clump."
+    },
+    cataract: {
+      id: "cataract",
+      name: "Cataract (Nuclear & Cortical)",
+      shortName: "Cataract",
+      color: "#f59e0b",
+      targetStructure: "lens",
+      defaultSeverity: 0.78,
+      focusTarget: [0.0, 0.0, 0.56],
+      cameraPos: [1.65, 0.55, 2.25],
+      stages: ["Clear Lens", "Early Nuclear Sclerosis", "Cortical Spokes + Haze", "Mature Brunescent Cataract"],
+      symptoms: "Painless progressive cloudy/blurred vision, faded yellow-shifted colors, nighttime glare and halos around headlights.",
+      macroMechanism: "The biconvex Crystalline Lens turns yellow-brown and cloudy with radial cortical opacities, scattering incoming light rays before they can focus sharply onto the retina.",
+      microMechanism: "Decades of UV/oxidative stress deplete glutathione, causing disulfide cross-linking and insolubilization of α/β/γ-crystallin proteins into high-molecular-weight light-scattering aggregates."
+    },
+    retinal_detachment: {
+      id: "retinal_detachment",
+      name: "Retinal Detachment (Rhegmatogenous)",
+      shortName: "Retinal Detach.",
+      color: "#ef4444",
+      targetStructure: "retina",
+      defaultSeverity: 0.75,
+      focusTarget: [-0.42, 0.15, -0.62],
+      cameraPos: [1.85, 0.72, 1.95],
+      stages: ["Attached Retina", "Horseshoe Tear + Traction", "Bullous Subretinal Fluid", "Macula-Threatening Detachment"],
+      symptoms: "Sudden shower of floaters, bright flashes (photopsia), and a progressive dark 'curtain' or shadow sweeping across peripheral or central vision. Medical emergency.",
+      macroMechanism: "Vitreous traction rips a full-thickness horseshoe tear in the Neural Retina; liquefied vitreous seeps underneath, billowing the neurosensory retina inward away from the RPE and Choroid.",
+      microMechanism: "Separation from the Retinal Pigment Epithelium (RPE) and Choriocapillaris starves rod and cone outer segments of oxygen, glucose, and 11-cis-retinal recycling."
+    },
+    epiretinal_membrane: {
+      id: "epiretinal_membrane",
+      name: "Epiretinal Membrane (Macular Pucker)",
+      shortName: "Epiretinal Memb.",
+      color: "#e2e8f0",
+      targetStructure: "fovea",
+      defaultSeverity: 0.78,
+      focusTarget: [-0.14, -0.02, -0.96],
+      cameraPos: [1.10, 0.35, 0.78],
+      stages: ["Smooth Macula", "Cellophane Maculopathy", "Contractile Striae", "Severe Macular Pucker"],
+      symptoms: "Straight lines appear wavy or bent (metamorphopsia), central blur, and distorted image size (macropsia/micropsia).",
+      macroMechanism: "A glistening, translucent fibrocellular cellophane sheet grows across the inner Macula & Fovea; as it contracts, it pulls radial wrinkles across the fovea and kinks nearby retinal vessels.",
+      microMechanism: "Müller glia, hyalocytes, and RPE cells migrate through ILM micro-breaks (often post-PVD) and transdifferentiate into α-SMA-positive myofibroblasts that exert tangential traction."
+    },
+    macular_hole: {
+      id: "macular_hole",
+      name: "Macular Hole (Full-Thickness)",
+      shortName: "Macular Hole",
+      color: "#fb7185",
+      targetStructure: "fovea",
+      defaultSeverity: 0.80,
+      focusTarget: [-0.14, -0.02, -0.96],
+      cameraPos: [0.95, 0.30, 0.58],
+      stages: ["Normal Foveola", "Stage 1: Vitreomacular Traction", "Stage 2: Partial Break", "Stage 3–4: Full-Thickness Hole + Operculum"],
+      symptoms: "Sharp central distortion and a missing/blurry central patch (central scotoma) affecting reading and facial recognition while peripheral vision remains intact.",
+      macroMechanism: "Anteroposterior and tangential vitreous traction tugs open a full-thickness circular defect directly in the center of the Fovea Centralis, surrounded by a swollen cystoid fluid cuff and a lifted operculum.",
+      microMechanism: "Disruption of the central Müller cell cone separates the densely packed L/M foveal cone mosaic laterally, leaving bare RPE exposed at the center of the foveola."
+    }
   }
 };

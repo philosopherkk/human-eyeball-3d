@@ -98,7 +98,9 @@ window.EyeballApp = (function () {
       activeMicro: null,
       isTransitioning: false,
       wheelAccum: 0,
-      wheelResetTimer: null
+      wheelResetTimer: null,
+      pathology: "none",
+      pathologySeverity: 0
     };
 
     // Camera Tween State
@@ -261,7 +263,32 @@ window.EyeballApp = (function () {
       const scaleMeta = ANATOMY.scaleMeta[appState.scale];
 
       if (appState.scale === "macro") {
+        const activePath =
+          appState.pathology !== "none" && appState.pathologySeverity > 0.02
+            ? ANATOMY.pathologies[appState.pathology]
+            : null;
+        let pathBannerHtml = "";
+        if (activePath) {
+          const stIdx = Math.min(
+            activePath.stages.length - 1,
+            Math.floor(appState.pathologySeverity * activePath.stages.length)
+          );
+          pathBannerHtml = `
+            <div class="pathology-banner" style="border-color:${activePath.color}66;">
+              <div class="pathology-banner-head">
+                <span class="pathology-banner-title" style="color:${activePath.color};">${activePath.name}</span>
+                <span class="pathology-stage-pill">${activePath.stages[stIdx]}</span>
+              </div>
+              <div class="pathology-line"><strong>Symptoms:</strong> ${activePath.symptoms}</div>
+              <div class="pathology-line"><strong>3D Macro Mechanism:</strong> ${activePath.macroMechanism}</div>
+              <div class="pathology-line"><strong>Tissue &amp; Molecular Basis:</strong> ${activePath.microMechanism}</div>
+              <button class="pathology-reset-btn" id="btn-reset-pathology">Reset to Healthy Eye</button>
+            </div>
+          `;
+        }
+
         inspectorScroll.innerHTML = `
+          ${pathBannerHtml}
           <div class="struct-badge" style="color:${s.color}; background:${s.color}22;">
             <span class="swatch" style="background:${s.color}"></span>
             Macro Organ Structure
@@ -322,6 +349,8 @@ window.EyeballApp = (function () {
           transitionToScale("tissue", sid);
         document.getElementById("preview-mol-card").onclick = () =>
           transitionToScale("molecular", sid);
+        const resetPathBtn = document.getElementById("btn-reset-pathology");
+        if (resetPathBtn) resetPathBtn.onclick = () => setPathology("none", 0, true);
       } else {
         const levelData = appState.scale === "tissue" ? s.tissue : s.molecular;
         const nextBtn =
@@ -802,6 +831,72 @@ window.EyeballApp = (function () {
       sync3DHighlights();
     });
 
+    const pathSlider = document.getElementById("slider-pathology");
+    const pathLabel = document.getElementById("val-pathology");
+    const pathPct = document.getElementById("val-pathology-pct");
+
+    function setPathology(pathId, severity, glideCamera = true) {
+      const pMeta = ANATOMY.pathologies[pathId] || ANATOMY.pathologies.none;
+      appState.pathology = pMeta.id;
+      appState.pathologySeverity = pMeta.id === "none" ? 0 : severity;
+
+      pathSlider.value = appState.pathologySeverity;
+      pathPct.textContent = `${Math.round(appState.pathologySeverity * 100)}%`;
+
+      if (pMeta.id === "none" || appState.pathologySeverity <= 0.02) {
+        pathLabel.textContent = "Healthy";
+      } else {
+        const stIdx = Math.min(
+          pMeta.stages.length - 1,
+          Math.floor(appState.pathologySeverity * pMeta.stages.length)
+        );
+        pathLabel.textContent = pMeta.shortName;
+        pathLabel.title = pMeta.stages[stIdx];
+      }
+
+      document.querySelectorAll("[data-pathology]").forEach((btn) => {
+        btn.classList.toggle("path-active", btn.dataset.pathology === appState.pathology);
+      });
+
+      macro.setParams({
+        pathology: appState.pathology,
+        pathologySeverity: appState.pathologySeverity
+      });
+
+      if (pMeta.id !== "none" && pMeta.targetStructure) {
+        appState.selectedId = pMeta.targetStructure;
+        updateTreeSelectionClasses();
+      } else if (pMeta.id === "none") {
+        appState.selectedId = "retina";
+        updateTreeSelectionClasses();
+      }
+
+      sync3DHighlights();
+      renderInspector();
+
+      if (glideCamera && appState.scale === "macro") {
+        startCameraTween(
+          new THREE.Vector3(...pMeta.cameraPos),
+          new THREE.Vector3(...pMeta.focusTarget),
+          0.75
+        );
+      }
+    }
+
+    document.querySelectorAll("[data-pathology]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.pathology;
+        const pMeta = ANATOMY.pathologies[pid];
+        setPathology(pid, pMeta.defaultSeverity, true);
+      });
+    });
+
+    pathSlider.addEventListener("input", () => {
+      const v = parseFloat(pathSlider.value);
+      const pid = appState.pathology === "none" && v > 0.02 ? "pvd" : appState.pathology;
+      setPathology(pid, v, false);
+    });
+
     // Bottom Bar Controls
     document.getElementById("btn-zoom-in").onclick = () => {
       const dir = new THREE.Vector3().subVectors(controls.target, camera.position);
@@ -892,7 +987,7 @@ window.EyeballApp = (function () {
       }
 
       if (appState.scale === "macro") {
-        macro.updateFrame(dt);
+        macro.updateFrame(dt, elapsed);
       } else if (appState.activeMicro) {
         appState.activeMicro.update(elapsed);
       }
