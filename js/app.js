@@ -1,0 +1,909 @@
+// Main Application Controller: Camera, Raycasting, Multi-Scale Transitions, and UI Sync
+window.EyeballApp = (function () {
+  function createProceduralEnvMap(THREE, renderer) {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0x091326);
+
+    // Soft studio softboxes for realistic wet corneal & lens reflections
+    const boxGeo = new THREE.PlaneGeometry(6, 3);
+    const keyLightPanel = new THREE.Mesh(
+      boxGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+    );
+    keyLightPanel.position.set(5, 5, 6);
+    keyLightPanel.lookAt(0, 0, 0);
+    envScene.add(keyLightPanel);
+
+    const rimPanel = new THREE.Mesh(
+      boxGeo,
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide })
+    );
+    rimPanel.position.set(-6, 3, -4);
+    rimPanel.lookAt(0, 0, 0);
+    envScene.add(rimPanel);
+
+    const warmPanel = new THREE.Mesh(
+      boxGeo,
+      new THREE.MeshBasicMaterial({ color: 0xfdba74, side: THREE.DoubleSide })
+    );
+    warmPanel.position.set(0, -6, 3);
+    warmPanel.lookAt(0, 0, 0);
+    envScene.add(warmPanel);
+
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    pmrem.dispose();
+    return envRT.texture;
+  }
+
+  function init({ THREE, OrbitControls }) {
+    const ANATOMY = window.EYEBALL_ANATOMY;
+    const container = document.getElementById("canvas-container");
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.environment = createProceduralEnvMap(THREE, renderer);
+
+    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.04, 80);
+    camera.position.set(3.25, 1.25, 4.15);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.065;
+    controls.minDistance = 0.85;
+    controls.maxDistance = 10.5;
+    controls.zoomSpeed = 0.9;
+
+    // Studio & Anatomical Illumination
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b4b, 0.95);
+    scene.add(hemi);
+
+    const keyDir = new THREE.DirectionalLight(0xffffff, 2.1);
+    keyDir.position.set(4.2, 4.8, 5.5);
+    scene.add(keyDir);
+
+    const fillDir = new THREE.DirectionalLight(0x7dd3fc, 0.95);
+    fillDir.position.set(-4.5, 1.5, 2.5);
+    scene.add(fillDir);
+
+    const fundusPoint = new THREE.PointLight(0xffedd5, 0.95, 5.5);
+    fundusPoint.position.set(0.35, 0.25, 0.15);
+    scene.add(fundusPoint);
+
+    // Build Macro Eyeball
+    const macro = window.MacroEyeballBuilder.build(THREE, {
+      viewMode: "cutaway",
+      pupilLight: 0.45,
+      accommodation: 0.18
+    });
+    scene.add(macro.root);
+
+    // Application State
+    const appState = {
+      scale: "macro", // 'macro' | 'tissue' | 'molecular'
+      selectedId: "retina",
+      hoveredId: null,
+      hoveredSubId: null,
+      selectedSubId: null,
+      depthPeekIdx: 0,
+      overlappingHits: [],
+      autoRotate: false,
+      hiddenStructures: new Set(),
+      activeMicro: null,
+      isTransitioning: false,
+      wheelAccum: 0,
+      wheelResetTimer: null
+    };
+
+    // Camera Tween State
+    let camTween = null;
+    controls.addEventListener("start", () => {
+      camTween = null;
+    });
+
+    function startCameraTween(targetPos, lookAtTarget, duration = 0.65) {
+      camTween = {
+        startPos: camera.position.clone(),
+        endPos: targetPos.clone(),
+        startTarget: controls.target.clone(),
+        endTarget: lookAtTarget.clone(),
+        elapsed: 0,
+        duration
+      };
+    }
+
+    // Emissive Highlight Management
+    const highlightedMaterials = new Set();
+    function clearHighlights() {
+      highlightedMaterials.forEach((mat) => {
+        if (mat.emissive && mat.userData.baseEmissive !== undefined) {
+          mat.emissive.setHex(mat.userData.baseEmissive);
+          mat.emissiveIntensity = mat.userData.baseEmissiveIntensity ?? 1.0;
+        }
+      });
+      highlightedMaterials.clear();
+    }
+
+    function highlightObjectTree(rootObj, hexColor, intensity = 0.42) {
+      rootObj.traverse((node) => {
+        if (!node.material) return;
+        const mats = Array.isArray(node.material) ? node.material : [node.material];
+        mats.forEach((m) => {
+          if (!m.emissive) return;
+          if (m.userData.baseEmissive === undefined) {
+            m.userData.baseEmissive = m.emissive.getHex();
+            m.userData.baseEmissiveIntensity = m.emissiveIntensity ?? 1.0;
+          }
+          m.emissive.setHex(hexColor);
+          m.emissiveIntensity = intensity;
+          highlightedMaterials.add(m);
+        });
+      });
+    }
+
+    function sync3DHighlights() {
+      clearHighlights();
+      if (appState.scale === "macro") {
+        if (appState.selectedId && macro.structureGroups[appState.selectedId]) {
+          const meta = ANATOMY.structures[appState.selectedId];
+          highlightObjectTree(macro.structureGroups[appState.selectedId], meta.emissiveHex, 0.28);
+        }
+        if (appState.hoveredId && macro.structureGroups[appState.hoveredId]) {
+          const meta = ANATOMY.structures[appState.hoveredId];
+          highlightObjectTree(macro.structureGroups[appState.hoveredId], meta.emissiveHex, 0.62);
+        }
+      } else if (appState.activeMicro) {
+        const activeSub = appState.hoveredSubId || appState.selectedSubId;
+        if (activeSub) {
+          appState.activeMicro.root.traverse((n) => {
+            if (n.userData && n.userData.subId === activeSub) {
+              highlightObjectTree(n, 0x38bdf8, 0.50);
+            }
+          });
+        }
+      }
+    }
+
+    // Build Left Structure Tree UI
+    const structureListEl = document.getElementById("structure-list");
+    function renderStructureTree() {
+      structureListEl.innerHTML = "";
+      ANATOMY.groups.forEach((grp) => {
+        const heading = document.createElement("div");
+        heading.className = "group-label";
+        heading.textContent = grp.name;
+        structureListEl.appendChild(heading);
+
+        Object.values(ANATOMY.structures)
+          .filter((s) => s.group === grp.id)
+          .forEach((s) => {
+            const row = document.createElement("div");
+            row.className = "struct-item";
+            row.dataset.id = s.id;
+            if (appState.selectedId === s.id) row.classList.add("selected");
+            if (appState.hoveredId === s.id) row.classList.add("hovered");
+
+            const isHidden = appState.hiddenStructures.has(s.id);
+            row.innerHTML = `
+              <div class="struct-left">
+                <span class="swatch" style="background:${s.color}; box-shadow: 0 0 8px ${s.color}88"></span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${s.name}</span>
+              </div>
+              ${
+                appState.scale === "macro"
+                  ? `<button class="vis-btn ${isHidden ? "hidden-layer" : ""}" title="Toggle layer visibility">${
+                      isHidden ? "Hidden" : "Show"
+                    }</button>`
+                  : `<span style="font-size:10px; color:#64748b;">View</span>`
+              }
+            `;
+
+            row.addEventListener("mouseenter", () => {
+              if (appState.scale === "macro") {
+                appState.hoveredId = s.id;
+                sync3DHighlights();
+                updateTreeSelectionClasses();
+              }
+            });
+            row.addEventListener("mouseleave", () => {
+              if (appState.scale === "macro") {
+                appState.hoveredId = null;
+                sync3DHighlights();
+                updateTreeSelectionClasses();
+              }
+            });
+            row.addEventListener("click", (e) => {
+              if (e.target.classList.contains("vis-btn")) {
+                e.stopPropagation();
+                toggleStructureVisibility(s.id);
+                return;
+              }
+              selectStructure(s.id, true);
+            });
+
+            structureListEl.appendChild(row);
+          });
+      });
+    }
+
+    function updateTreeSelectionClasses() {
+      document.querySelectorAll(".struct-item").forEach((el) => {
+        const id = el.dataset.id;
+        el.classList.toggle("selected", id === appState.selectedId);
+        el.classList.toggle("hovered", id === appState.hoveredId);
+      });
+    }
+
+    function toggleStructureVisibility(id) {
+      const grp = macro.structureGroups[id];
+      if (!grp) return;
+      if (appState.hiddenStructures.has(id)) {
+        appState.hiddenStructures.delete(id);
+        grp.visible = true;
+      } else {
+        appState.hiddenStructures.add(id);
+        grp.visible = false;
+      }
+      renderStructureTree();
+    }
+
+    // Right Inspector Panel Renderer
+    const inspectorScroll = document.getElementById("inspector-scroll");
+    function renderInspector() {
+      const sid = appState.selectedId || "retina";
+      const s = ANATOMY.structures[sid];
+      const scaleMeta = ANATOMY.scaleMeta[appState.scale];
+
+      if (appState.scale === "macro") {
+        inspectorScroll.innerHTML = `
+          <div class="struct-badge" style="color:${s.color}; background:${s.color}22;">
+            <span class="swatch" style="background:${s.color}"></span>
+            Macro Organ Structure
+          </div>
+          <h2 class="inspector-title">${s.name}</h2>
+          <div class="inspector-latin">${s.latin}</div>
+
+          <div class="dive-actions">
+            <button class="dive-btn primary-tissue" id="btn-dive-tissue">
+              <span class="dive-btn-title" style="color:#ddd6fe;">Zoom to Tissue →</span>
+              <span class="dive-btn-sub">Histology (${s.tissue.scaleBar})</span>
+            </button>
+            <button class="dive-btn primary-molecular" id="btn-dive-molecular">
+              <span class="dive-btn-title" style="color:#a7f3d0;">Zoom to Molecular →</span>
+              <span class="dive-btn-sub">Nanoscale (${s.molecular.scaleBar})</span>
+            </button>
+          </div>
+
+          <p class="inspector-desc">${s.macroSummary}</p>
+
+          <div class="metrics-grid">
+            ${s.metrics
+              .map(
+                (m) => `
+              <div class="metric-card">
+                <div class="metric-label">${m.label}</div>
+                <div class="metric-val">${m.value}</div>
+              </div>`
+              )
+              .join("")}
+          </div>
+
+          <div class="clinical-box">
+            <strong>Physiology & Clinical Note:</strong> ${s.clinicalNote}
+          </div>
+
+          <div class="section-heading" style="margin-top:14px;">Available Microscopic Levels</div>
+          <div class="sub-card" id="preview-tissue-card">
+            <div class="sub-card-head" style="color:#ddd6fe;">
+              <span class="swatch" style="background:#a78bfa"></span>
+              02 • ${s.tissue.title}
+            </div>
+            <div class="sub-card-role">${s.tissue.subtitle}</div>
+          </div>
+          <div class="sub-card" id="preview-mol-card">
+            <div class="sub-card-head" style="color:#a7f3d0;">
+              <span class="swatch" style="background:#34d399"></span>
+              03 • ${s.molecular.title}
+            </div>
+            <div class="sub-card-role">Scale: ${s.molecular.scaleBar} • Click or scroll in to explore</div>
+          </div>
+        `;
+
+        document.getElementById("btn-dive-tissue").onclick = () => transitionToScale("tissue", sid);
+        document.getElementById("btn-dive-molecular").onclick = () =>
+          transitionToScale("molecular", sid);
+        document.getElementById("preview-tissue-card").onclick = () =>
+          transitionToScale("tissue", sid);
+        document.getElementById("preview-mol-card").onclick = () =>
+          transitionToScale("molecular", sid);
+      } else {
+        const levelData = appState.scale === "tissue" ? s.tissue : s.molecular;
+        const nextBtn =
+          appState.scale === "tissue"
+            ? `<button class="dive-btn primary-molecular" id="btn-deeper-mol" style="width:100%; margin-bottom:10px;">
+                 <span class="dive-btn-title" style="color:#a7f3d0;">Dive Deeper → 03 Molecular Level (${s.molecular.scaleBar})</span>
+                 <span class="dive-btn-sub">${s.molecular.title}</span>
+               </button>`
+            : `<button class="dive-btn primary-tissue" id="btn-back-tissue" style="width:100%; margin-bottom:10px;">
+                 <span class="dive-btn-title" style="color:#ddd6fe;">↑ Step Out to 02 Tissue Histology (${s.tissue.scaleBar})</span>
+                 <span class="dive-btn-sub">${s.tissue.title}</span>
+               </button>`;
+
+        inspectorScroll.innerHTML = `
+          <button class="ascend-btn" id="btn-return-macro">← Ascend to Macro Eyeball (Esc)</button>
+          <div class="struct-badge" style="color:${scaleMeta.badgeColor}; background:${scaleMeta.badgeColor}22;">
+            ${s.name} • ${scaleMeta.shortLabel}
+          </div>
+          <h2 class="inspector-title">${levelData.title}</h2>
+          <div class="inspector-latin">Scale Reference: ${levelData.scaleBar} (${scaleMeta.magnification})</div>
+
+          ${nextBtn}
+
+          <p class="inspector-desc">${levelData.summary}</p>
+          ${levelData.pathway ? `<div class="pathway-box">${levelData.pathway}</div>` : ""}
+
+          <div class="section-heading">
+            <span>Interactive 3D Sub-Components</span>
+            <span>Cursor Hover</span>
+          </div>
+          <div id="substructure-cards">
+            ${levelData.substructures
+              .map(
+                (sub) => `
+              <div class="sub-card ${
+                (appState.hoveredSubId || appState.selectedSubId) === sub.id ? "active" : ""
+              }" data-subid="${sub.id}">
+                <div class="sub-card-head">
+                  <span class="swatch" style="background:${sub.color}"></span>
+                  <span>${sub.name}</span>
+                </div>
+                <div class="sub-card-role">${sub.role}</div>
+                <div class="sub-card-detail">${sub.detail}</div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        `;
+
+        document.getElementById("btn-return-macro").onclick = () => transitionToScale("macro", sid);
+        const deeperBtn = document.getElementById("btn-deeper-mol");
+        if (deeperBtn) deeperBtn.onclick = () => transitionToScale("molecular", sid);
+        const backTissueBtn = document.getElementById("btn-back-tissue");
+        if (backTissueBtn) backTissueBtn.onclick = () => transitionToScale("tissue", sid);
+
+        document.querySelectorAll("#substructure-cards .sub-card").forEach((card) => {
+          const subId = card.dataset.subid;
+          card.addEventListener("mouseenter", () => {
+            appState.hoveredSubId = subId;
+            sync3DHighlights();
+            updateSubCardActiveStates();
+          });
+          card.addEventListener("mouseleave", () => {
+            appState.hoveredSubId = null;
+            sync3DHighlights();
+            updateSubCardActiveStates();
+          });
+          card.addEventListener("click", () => {
+            appState.selectedSubId = appState.selectedSubId === subId ? null : subId;
+            sync3DHighlights();
+            updateSubCardActiveStates();
+          });
+        });
+      }
+    }
+
+    function updateSubCardActiveStates() {
+      const active = appState.hoveredSubId || appState.selectedSubId;
+      document.querySelectorAll("#substructure-cards .sub-card").forEach((c) => {
+        c.classList.toggle("active", c.dataset.subid === active);
+      });
+    }
+
+    function selectStructure(id, focusCamera = true) {
+      if (!ANATOMY.structures[id]) return;
+      const changed = appState.selectedId !== id;
+      appState.selectedId = id;
+      appState.selectedSubId = null;
+      updateTreeSelectionClasses();
+
+      if (appState.scale === "macro") {
+        sync3DHighlights();
+        renderInspector();
+        if (focusCamera) {
+          const s = ANATOMY.structures[id];
+          startCameraTween(
+            new THREE.Vector3(...s.cameraPos),
+            new THREE.Vector3(...s.focusTarget),
+            0.65
+          );
+        }
+      } else if (changed) {
+        // Switching structures while already at Tissue or Molecular scale rebuilds that structure's micro-scene!
+        transitionToScale(appState.scale, id);
+      }
+    }
+
+    // Multi-Scale Scene Transition (Macro <-> Tissue <-> Molecular)
+    const diveOverlay = document.getElementById("dive-overlay");
+    function transitionToScale(targetScale, structureId = appState.selectedId || "retina") {
+      if (appState.isTransitioning) return;
+      appState.isTransitioning = true;
+      appState.wheelAccum = 0;
+      hideDiveIndicator();
+
+      appState.selectedId = structureId;
+      appState.hoveredId = null;
+      appState.hoveredSubId = null;
+      appState.selectedSubId = null;
+
+      diveOverlay.classList.add("active");
+
+      setTimeout(() => {
+        clearHighlights();
+        if (appState.activeMicro) {
+          scene.remove(appState.activeMicro.root);
+          appState.activeMicro.dispose();
+          appState.activeMicro = null;
+        }
+
+        appState.scale = targetScale;
+
+        // Toggle Macro-only controls panel section
+        document.getElementById("macro-controls-section").style.display =
+          targetScale === "macro" ? "block" : "none";
+
+        if (targetScale === "macro") {
+          macro.root.visible = true;
+          controls.minDistance = 0.85;
+          controls.maxDistance = 7.2;
+          const s = ANATOMY.structures[structureId];
+          camera.position.set(...s.cameraPos);
+          controls.target.set(...s.focusTarget);
+          controls.update();
+        } else {
+          macro.root.visible = false;
+          appState.activeMicro = window.MicroSceneBuilder.buildScene(
+            THREE,
+            structureId,
+            targetScale
+          );
+          scene.add(appState.activeMicro.root);
+          controls.minDistance = 1.15;
+          controls.maxDistance = 6.2;
+          camera.position.set(2.45, 1.55, 3.05);
+          controls.target.set(0, 0, 0);
+          controls.update();
+        }
+
+        // Update Top Scale Tabs
+        document.querySelectorAll(".scale-tab").forEach((tab) => {
+          tab.classList.toggle("active", tab.dataset.scale === targetScale);
+        });
+
+        renderStructureTree();
+        renderInspector();
+        sync3DHighlights();
+        updateScaleReadout();
+
+        setTimeout(() => {
+          diveOverlay.classList.remove("active");
+          appState.isTransitioning = false;
+        }, 160);
+      }, 180);
+    }
+
+    // Dynamic Physical Scale Readout Update
+    const scaleValueEl = document.getElementById("scale-value-text");
+    const magValueEl = document.getElementById("mag-value-text");
+    function updateScaleReadout() {
+      const dist = camera.position.distanceTo(controls.target);
+      const s = ANATOMY.structures[appState.selectedId || "retina"];
+      if (appState.scale === "macro") {
+        const mm = Math.max(1.5, (dist * 4.2)).toFixed(1);
+        const mag = Math.max(1, Math.round(14 / Math.max(0.8, dist)));
+        scaleValueEl.textContent = `${mm} mm`;
+        magValueEl.textContent = `${mag}× Macro`;
+      } else if (appState.scale === "tissue") {
+        const baseUm = parseFloat(s.tissue.scaleBar) || 50;
+        const um = Math.max(5, Math.round((baseUm * dist) / 3.2));
+        const mag = Math.round(1400 / Math.max(1.0, dist));
+        scaleValueEl.textContent = `${um} µm`;
+        magValueEl.textContent = `${mag}× Optical`;
+      } else {
+        const baseNm = parseFloat(s.molecular.scaleBar) || 5;
+        const nm = Math.max(0.8, ((baseNm * dist) / 3.2)).toFixed(1);
+        const magM = (4.2 / Math.max(1.0, dist)).toFixed(1);
+        scaleValueEl.textContent = `${nm} nm`;
+        magValueEl.textContent = `${magM}M× Cryo-EM`;
+      }
+    }
+
+    // Continuous Scroll-Wheel Dive / Ascend across Scale Thresholds
+    const diveIndicator = document.getElementById("scroll-dive-indicator");
+    const diveLabel = document.getElementById("dive-indicator-label");
+    const diveFill = document.getElementById("dive-meter-fill");
+
+    function showDiveIndicator(text, ratio) {
+      diveLabel.textContent = text;
+      diveFill.style.width = `${Math.min(100, Math.max(0, ratio * 100))}%`;
+      diveIndicator.classList.add("visible");
+    }
+
+    function hideDiveIndicator() {
+      diveIndicator.classList.remove("visible");
+    }
+
+    renderer.domElement.addEventListener(
+      "wheel",
+      (e) => {
+        if (appState.isTransitioning) return;
+        const dist = camera.position.distanceTo(controls.target);
+        const zoomingIn = e.deltaY < 0;
+        const zoomingOut = e.deltaY > 0;
+        const targetStruct = appState.hoveredId || appState.selectedId || "retina";
+        const sName = ANATOMY.structures[targetStruct].name;
+
+        clearTimeout(appState.wheelResetTimer);
+        appState.wheelResetTimer = setTimeout(() => {
+          appState.wheelAccum = 0;
+          hideDiveIndicator();
+        }, 700);
+
+        if (appState.scale === "macro" && zoomingIn && dist < 1.55) {
+          appState.wheelAccum = Math.max(0, appState.wheelAccum) + 1;
+          const progress = appState.wheelAccum / 4;
+          showDiveIndicator(`Zooming into ${sName} • Tissue Level...`, progress);
+          if (progress >= 1) {
+            transitionToScale("tissue", targetStruct);
+          }
+        } else if (appState.scale === "tissue" && zoomingIn && dist < 1.75) {
+          appState.wheelAccum = Math.max(0, appState.wheelAccum) + 1;
+          const progress = appState.wheelAccum / 4;
+          showDiveIndicator(`Zooming into ${sName} • Molecular Level...`, progress);
+          if (progress >= 1) {
+            transitionToScale("molecular", targetStruct);
+          }
+        } else if (appState.scale === "molecular" && zoomingOut && dist > 4.9) {
+          appState.wheelAccum = Math.min(0, appState.wheelAccum) - 1;
+          const progress = Math.abs(appState.wheelAccum) / 4;
+          showDiveIndicator(`Zooming out to ${sName} • Tissue Level...`, progress);
+          if (progress >= 1) {
+            transitionToScale("tissue", targetStruct);
+          }
+        } else if (appState.scale === "tissue" && zoomingOut && dist > 4.9) {
+          appState.wheelAccum = Math.min(0, appState.wheelAccum) - 1;
+          const progress = Math.abs(appState.wheelAccum) / 4;
+          showDiveIndicator(`Ascending to Macro Eyeball...`, progress);
+          if (progress >= 1) {
+            transitionToScale("macro", targetStruct);
+          }
+        } else {
+          appState.wheelAccum = 0;
+          hideDiveIndicator();
+        }
+      },
+      { passive: true }
+    );
+
+    // Cursor Raycasting & Floating Tooltip
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2(-99, -99);
+    const tooltipEl = document.getElementById("cursor-tooltip");
+    let pointerDownPos = { x: 0, y: 0 };
+
+    function performRaycast(clientX, clientY) {
+      if (appState.isTransitioning) return;
+      pointer.x = (clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      if (appState.scale === "macro") {
+        const hits = raycaster.intersectObject(macro.root, true);
+        const orderedIds = [];
+        for (const h of hits) {
+          let cur = h.object;
+          let sid = null;
+          while (cur) {
+            if (cur.visible === false) {
+              sid = null;
+              break;
+            }
+            if (cur.userData && cur.userData.structureId) sid = cur.userData.structureId;
+            cur = cur.parent;
+          }
+          if (sid && !orderedIds.includes(sid)) orderedIds.push(sid);
+        }
+        appState.overlappingHits = orderedIds;
+
+        if (orderedIds.length > 0) {
+          const idx = appState.depthPeekIdx % orderedIds.length;
+          const hitId = orderedIds[idx];
+          if (appState.hoveredId !== hitId) {
+            appState.hoveredId = hitId;
+            sync3DHighlights();
+            updateTreeSelectionClasses();
+          }
+          const s = ANATOMY.structures[hitId];
+          const depthNote =
+            orderedIds.length > 1
+              ? ` • Layer ${idx + 1}/${orderedIds.length} [Tab to peek deeper]`
+              : "";
+          showTooltip(
+            clientX,
+            clientY,
+            s.color,
+            s.name,
+            s.latin,
+            `Click to inspect • Double-click or scroll in for Tissue${depthNote}`
+          );
+          renderer.domElement.style.cursor = "pointer";
+        } else {
+          if (appState.hoveredId !== null) {
+            appState.hoveredId = null;
+            sync3DHighlights();
+            updateTreeSelectionClasses();
+          }
+          hideTooltip();
+          renderer.domElement.style.cursor = "grab";
+        }
+      } else if (appState.activeMicro) {
+        const hits = raycaster.intersectObject(appState.activeMicro.root, true);
+        let foundSub = null;
+        for (const h of hits) {
+          if (h.object.userData && h.object.userData.subId) {
+            foundSub = h.object.userData.subId;
+            break;
+          }
+        }
+        if (foundSub) {
+          if (appState.hoveredSubId !== foundSub) {
+            appState.hoveredSubId = foundSub;
+            sync3DHighlights();
+            updateSubCardActiveStates();
+          }
+          const s = ANATOMY.structures[appState.selectedId];
+          const list = appState.scale === "tissue" ? s.tissue.substructures : s.molecular.substructures;
+          const subMeta = list.find((item) => item.id === foundSub);
+          if (subMeta) {
+            showTooltip(
+              clientX,
+              clientY,
+              subMeta.color,
+              subMeta.name,
+              subMeta.role,
+              appState.scale === "tissue"
+                ? "Double-click or scroll in to dive to Molecular Level"
+                : "Scroll out or press Esc to return to Tissue Level"
+            );
+          }
+          renderer.domElement.style.cursor = "pointer";
+        } else {
+          if (appState.hoveredSubId !== null) {
+            appState.hoveredSubId = null;
+            sync3DHighlights();
+            updateSubCardActiveStates();
+          }
+          hideTooltip();
+          renderer.domElement.style.cursor = "grab";
+        }
+      }
+    }
+
+    function showTooltip(x, y, color, title, sub, hint) {
+      tooltipEl.innerHTML = `
+        <div class="tt-head">
+          <span class="swatch" style="background:${color}; box-shadow:0 0 8px ${color}"></span>
+          <span>${title}</span>
+        </div>
+        <div class="tt-sub">${sub}</div>
+        <div class="tt-hint">${hint}</div>
+      `;
+      const clampedX = Math.min(window.innerWidth - 280, x);
+      const clampedY = Math.min(window.innerHeight - 110, y);
+      tooltipEl.style.left = `${clampedX}px`;
+      tooltipEl.style.top = `${clampedY}px`;
+      tooltipEl.classList.add("visible");
+    }
+
+    function hideTooltip() {
+      tooltipEl.classList.remove("visible");
+    }
+
+    renderer.domElement.addEventListener("pointermove", (e) => {
+      performRaycast(e.clientX, e.clientY);
+    });
+
+    renderer.domElement.addEventListener("pointerleave", () => {
+      hideTooltip();
+    });
+
+    renderer.domElement.addEventListener("pointerdown", (e) => {
+      pointerDownPos = { x: e.clientX, y: e.clientY };
+    });
+
+    renderer.domElement.addEventListener("pointerup", (e) => {
+      const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+      if (moved > 5) return; // Was an orbit drag, not a click
+      if (appState.scale === "macro" && appState.hoveredId) {
+        selectStructure(appState.hoveredId, true);
+      } else if (appState.scale !== "macro" && appState.hoveredSubId) {
+        appState.selectedSubId = appState.hoveredSubId;
+        sync3DHighlights();
+        updateSubCardActiveStates();
+        const card = document.querySelector(`.sub-card[data-subid="${appState.hoveredSubId}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+
+    renderer.domElement.addEventListener("dblclick", () => {
+      if (appState.scale === "macro") {
+        const target = appState.hoveredId || appState.selectedId || "retina";
+        transitionToScale("tissue", target);
+      } else if (appState.scale === "tissue") {
+        transitionToScale("molecular", appState.selectedId);
+      }
+    });
+
+    // Keyboard Shortcuts (Tab = Depth Peek through transparent cornea/vitreous, Esc = Ascend scale)
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && appState.scale === "macro" && appState.overlappingHits.length > 1) {
+        e.preventDefault();
+        appState.depthPeekIdx = (appState.depthPeekIdx + 1) % appState.overlappingHits.length;
+        const nextId = appState.overlappingHits[appState.depthPeekIdx];
+        appState.hoveredId = nextId;
+        selectStructure(nextId, false);
+      } else if (e.key === "Escape") {
+        if (appState.scale === "molecular") transitionToScale("tissue", appState.selectedId);
+        else if (appState.scale === "tissue") transitionToScale("macro", appState.selectedId);
+      }
+    });
+
+    // UI Controls Wiring
+    document.querySelectorAll(".scale-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        transitionToScale(tab.dataset.scale, appState.selectedId || "retina");
+      });
+    });
+
+    document.querySelectorAll("[data-viewmode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.viewmode;
+        document.querySelectorAll("[data-viewmode]").forEach((b) =>
+          b.classList.toggle("active", b.dataset.viewmode === mode)
+        );
+        macro.setParams({ viewMode: mode });
+        sync3DHighlights();
+      });
+    });
+
+    const pupilSlider = document.getElementById("slider-pupil");
+    const pupilVal = document.getElementById("val-pupil");
+    pupilSlider.addEventListener("input", () => {
+      const v = parseFloat(pupilSlider.value);
+      const mm = (8.0 - v * 6.0).toFixed(1);
+      pupilVal.textContent = `${mm} mm`;
+      macro.setParams({ pupilLight: v });
+      sync3DHighlights();
+    });
+
+    const accomSlider = document.getElementById("slider-accom");
+    const accomVal = document.getElementById("val-accom");
+    accomSlider.addEventListener("input", () => {
+      const v = parseFloat(accomSlider.value);
+      const diopters = Math.round(15 + v * 15);
+      accomVal.textContent = `${diopters} D`;
+      macro.setParams({ accommodation: v });
+      sync3DHighlights();
+    });
+
+    // Bottom Bar Controls
+    document.getElementById("btn-zoom-in").onclick = () => {
+      const dir = new THREE.Vector3().subVectors(controls.target, camera.position);
+      if (dir.length() > controls.minDistance + 0.25) {
+        camera.position.addScaledVector(dir, 0.22);
+      } else if (appState.scale === "macro") {
+        transitionToScale("tissue", appState.selectedId);
+      } else if (appState.scale === "tissue") {
+        transitionToScale("molecular", appState.selectedId);
+      }
+    };
+
+    document.getElementById("btn-zoom-out").onclick = () => {
+      const dir = new THREE.Vector3().subVectors(camera.position, controls.target);
+      if (dir.length() < controls.maxDistance - 0.5) {
+        camera.position.addScaledVector(dir, 0.26);
+      } else if (appState.scale === "molecular") {
+        transitionToScale("tissue", appState.selectedId);
+      } else if (appState.scale === "tissue") {
+        transitionToScale("macro", appState.selectedId);
+      }
+    };
+
+    document.getElementById("btn-peek-layer").onclick = () => {
+      if (appState.scale !== "macro") return;
+      const allIds = Object.keys(ANATOMY.structures);
+      const curIdx = allIds.indexOf(appState.selectedId);
+      const nextId = allIds[(curIdx + 1) % allIds.length];
+      selectStructure(nextId, true);
+    };
+
+    const autoRotBtn = document.getElementById("btn-autorotate");
+    autoRotBtn.onclick = () => {
+      appState.autoRotate = !appState.autoRotate;
+      controls.autoRotate = appState.autoRotate;
+      controls.autoRotateSpeed = 1.4;
+      autoRotBtn.classList.toggle("active", appState.autoRotate);
+    };
+
+    document.getElementById("btn-reset-cam").onclick = () => {
+      if (appState.scale === "macro") {
+        startCameraTween(new THREE.Vector3(3.25, 1.25, 4.15), new THREE.Vector3(0, 0, 0), 0.6);
+      } else {
+        startCameraTween(new THREE.Vector3(2.65, 1.65, 3.35), new THREE.Vector3(0, 0, 0), 0.6);
+      }
+    };
+
+    // Export live Three.js ObjectLoader JSON (`eyeball.three.json`)
+    document.getElementById("btn-export-json").onclick = () => {
+      const targetObj =
+        appState.scale === "macro" ? macro.root : appState.activeMicro.root;
+      const jsonData = JSON.stringify(targetObj.toJSON(), null, 2);
+      const blob = new Blob([jsonData], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `human-eyeball-${appState.scale}.three.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Initial Render Setup
+    renderStructureTree();
+    renderInspector();
+    sync3DHighlights();
+    updateScaleReadout();
+
+    // Animation Loop
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, clock.getDelta());
+      const elapsed = clock.elapsedTime;
+
+      if (camTween) {
+        camTween.elapsed += dt;
+        const t = Math.min(1, camTween.elapsed / camTween.duration);
+        const ease = 1 - Math.pow(1 - t, 3);
+        camera.position.lerpVectors(camTween.startPos, camTween.endPos, ease);
+        controls.target.lerpVectors(camTween.startTarget, camTween.endTarget, ease);
+        if (t >= 1) camTween = null;
+      }
+
+      if (appState.scale === "macro") {
+        macro.updateFrame(dt);
+      } else if (appState.activeMicro) {
+        appState.activeMicro.update(elapsed);
+      }
+
+      controls.update();
+      updateScaleReadout();
+      renderer.render(scene, camera);
+    }
+
+    animate();
+  }
+
+  return { init };
+})();
