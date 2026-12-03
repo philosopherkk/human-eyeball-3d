@@ -825,16 +825,16 @@ window.MacroEyeballBuilder = (function () {
         side: THREE.DoubleSide
       }),
       cornea: new THREE.MeshPhysicalMaterial({
-        color: 0xeef9ff,
-        roughness: 0.035,
+        color: 0xdff6ff,
+        roughness: 0.04,
         metalness: 0.0,
-        transmission: 0.90,
-        ior: 1.376,
-        thickness: 0.22,
-        transparent: true,
-        opacity: 0.92,
+        transmission: 0,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.03,
+        clearcoatRoughness: 0.02,
+        envMapIntensity: 1.9,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
         side: THREE.DoubleSide
       }),
       iris: new THREE.MeshStandardMaterial({
@@ -846,33 +846,57 @@ window.MacroEyeballBuilder = (function () {
         side: THREE.DoubleSide
       }),
       lens: new THREE.MeshPhysicalMaterial({
-        color: 0xf4fbff,
-        roughness: 0.045,
+        color: 0xe6f7ff,
+        roughness: 0.06,
         metalness: 0.0,
-        transmission: 0.88,
-        ior: 1.406,
-        thickness: 0.58,
+        transmission: 0,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        envMapIntensity: 1.6,
         transparent: true,
-        opacity: 0.94,
-        clearcoat: 0.9,
+        opacity: 0.44,
         side: THREE.DoubleSide
       }),
       vitreous: new THREE.MeshPhysicalMaterial({
-        color: 0xbaf2ff,
-        roughness: 0.09,
+        color: 0xa5f3fc,
+        roughness: 0.12,
         metalness: 0.0,
-        transmission: 0.78,
-        ior: 1.336,
-        thickness: 0.85,
+        transmission: 0,
+        clearcoat: 0.7,
+        envMapIntensity: 1.2,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.20,
         depthWrite: false,
         side: THREE.DoubleSide
       })
     };
 
+    const sharedMaterialSet = new Set(Object.values(materials));
+
+    // Pre-allocated scratch vectors for zero-GC updateFrame
+    const _zeroVec = new THREE.Vector3(0, 0, 0);
+    const _pupilOrigin = new THREE.Vector3(0, 0, 0.85);
+    const _rayDir = new THREE.Vector3();
+    const _explodeTargets = {};
+    Object.keys(structureGroups).forEach((id) => {
+      const meta = window.EYEBALL_ANATOMY.structures[id];
+      _explodeTargets[id] = meta.explodeOffset
+        ? new THREE.Vector3(...meta.explodeOffset)
+        : _zeroVec;
+    });
+
     // Static Optic Nerve Stalk
     structureGroups.optic_nerve.add(createOpticNerveStalk(THREE));
+
+    function disposeNodeResources(obj) {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let i = 0; i < mats.length; i++) {
+          if (!sharedMaterialSet.has(mats[i])) mats[i].dispose();
+        }
+      }
+    }
 
     function clearDisposableGroup(grp, preserveJSONNodes = false) {
       grp.children.slice().forEach((child) => {
@@ -880,13 +904,11 @@ window.MacroEyeballBuilder = (function () {
           return;
         }
         grp.remove(child);
-        child.traverse((obj) => {
-          if (obj.geometry) obj.geometry.dispose();
-        });
+        child.traverse(disposeNodeResources);
       });
     }
 
-    function rebuildGeometry() {
+    function rebuildStaticShells() {
       const isCutaway = state.viewMode !== "whole";
       const shellPhiStart = isCutaway ? 1.85 : 0;
       const shellPhiLen = isCutaway ? Math.PI * 2 - 1.67 : Math.PI * 2;
@@ -927,7 +949,7 @@ window.MacroEyeballBuilder = (function () {
       choroidMesh.userData = { structureId: "choroid" };
       structureGroups.choroid.add(choroidMesh);
 
-      // 3. Retina
+      // 3. Retina Base Shell (preserve overlay if present, re-added by rebuildRetinaPathology)
       clearDisposableGroup(structureGroups.retina);
       const retinaMesh = new THREE.Mesh(
         createThickSphericalShell(THREE, {
@@ -966,7 +988,13 @@ window.MacroEyeballBuilder = (function () {
       corneaMesh.userData = { structureId: "cornea" };
       structureGroups.cornea.add(corneaMesh);
 
-      // 5. Iris & Pupil (with dark pupil backing in 'whole' mode or deep chamber realism)
+      // 9. Extraocular Rectus Muscles
+      clearDisposableGroup(structureGroups.muscles);
+      structureGroups.muscles.add(createExtraocularMuscles(THREE, isCutaway));
+    }
+
+    function rebuildIris() {
+      const isCutaway = state.viewMode !== "whole";
       clearDisposableGroup(structureGroups.iris);
       const irisMesh = new THREE.Mesh(
         createIrisGeometry(THREE, state.pupilLight, isCutaway),
@@ -975,17 +1003,19 @@ window.MacroEyeballBuilder = (function () {
       irisMesh.position.set(0, 0, 0.855);
       irisMesh.userData = { structureId: "iris" };
       structureGroups.iris.add(irisMesh);
+    }
 
-      // 6. Crystalline Lens (+ Cataract opacity, nuclear brunescence, cortical spokes & scattered rays)
+    const _clearLensCol = new THREE.Color(0xe6f7ff);
+    const _catLensCol = new THREE.Color(0xd99b38);
+
+    function rebuildLensAndCiliary() {
+      const isCutaway = state.viewMode !== "whole";
       clearDisposableGroup(structureGroups.lens);
       const catSev = state.pathology === "cataract" ? state.pathologySeverity : 0;
-      const clearCol = new THREE.Color(0xf4fbff);
-      const catCol = new THREE.Color(0xd99b38);
-      materials.lens.color.copy(clearCol).lerp(catCol, catSev * 0.92);
-      materials.lens.transmission = 0.88 - catSev * 0.76;
-      materials.lens.roughness = 0.045 + catSev * 0.62;
-      materials.lens.opacity = 0.94 + catSev * 0.05;
-      materials.lens.needsUpdate = true;
+      materials.lens.color.copy(_clearLensCol).lerp(_catLensCol, catSev * 0.92);
+      materials.lens.opacity = 0.44 + catSev * 0.52;
+      materials.lens.roughness = 0.06 + catSev * 0.62;
+      materials.lens.clearcoat = 1.0 - catSev * 0.7;
 
       const lensMesh = new THREE.Mesh(
         createLensGeometry(THREE, state.accommodation),
@@ -999,46 +1029,57 @@ window.MacroEyeballBuilder = (function () {
         structureGroups.lens.add(createCataractOverlay(THREE, catSev, state.accommodation));
       }
 
-      // 7. Ciliary Body & Zonules
       clearDisposableGroup(structureGroups.ciliary);
       structureGroups.ciliary.add(createCiliaryAndZonules(THREE, isCutaway, state.accommodation));
+    }
 
-      // 8. Vitreous Humor + Dynamic Floater & PVD Simulation
+    function rebuildVitreousAndPVD() {
+      const isCutaway = state.viewMode !== "whole";
       clearDisposableGroup(structureGroups.vitreous);
       const pvdSev = state.pathology === "pvd" ? state.pathologySeverity : 0;
       const vitScaleZ = 1.0 - Math.max(0, pvdSev - 0.32) * 0.56;
       const vitMesh = new THREE.Mesh(createVitreousGeometry(THREE, isCutaway), materials.vitreous);
       vitMesh.userData = { structureId: "vitreous" };
       if (vitScaleZ < 0.999) {
-        // Posterior hyaloid detaches and contracts forward toward the vitreous base
         vitMesh.scale.set(1.0 - (1.0 - vitScaleZ) * 0.16, 1.0 - (1.0 - vitScaleZ) * 0.16, vitScaleZ);
         vitMesh.position.z = (1.0 - vitScaleZ) * 0.36;
       }
       structureGroups.vitreous.add(vitMesh);
 
       floaterItems = [];
-      rdBillowMesh = null;
       if (pvdSev > 0.02) {
-        const pvdGroup = createPVDFloaterOverlay(THREE, pvdSev, vitScaleZ);
-        structureGroups.vitreous.add(pvdGroup);
+        structureGroups.vitreous.add(createPVDFloaterOverlay(THREE, pvdSev, vitScaleZ));
       }
+    }
 
-      // 8b. Retinal Detachment Overlay (in Retina group)
+    function rebuildRetinaPathology() {
+      rdBillowMesh = null;
+      const existing = structureGroups.retina.getObjectByName("RetinalDetachmentOverlay");
+      if (existing) {
+        structureGroups.retina.remove(existing);
+        existing.traverse(disposeNodeResources);
+      }
       if (state.pathology === "retinal_detachment" && state.pathologySeverity > 0.03) {
         structureGroups.retina.add(createRetinalDetachmentOverlay(THREE, state.pathologySeverity));
       }
+    }
 
-      // 8c. Epiretinal Membrane & Macular Hole Overlays (in Fovea group, preserving base MaculaAndFovea)
+    function rebuildFoveaPathology() {
       clearDisposableGroup(structureGroups.fovea, true);
       if (state.pathology === "epiretinal_membrane" && state.pathologySeverity > 0.03) {
         structureGroups.fovea.add(createEpiretinalMembraneOverlay(THREE, state.pathologySeverity));
       } else if (state.pathology === "macular_hole" && state.pathologySeverity > 0.03) {
         structureGroups.fovea.add(createMacularHoleOverlay(THREE, state.pathologySeverity));
       }
+    }
 
-      // 9. Extraocular Rectus Muscles
-      clearDisposableGroup(structureGroups.muscles);
-      structureGroups.muscles.add(createExtraocularMuscles(THREE, isCutaway));
+    function rebuildGeometry() {
+      rebuildStaticShells();
+      rebuildIris();
+      rebuildLensAndCiliary();
+      rebuildVitreousAndPVD();
+      rebuildRetinaPathology();
+      rebuildFoveaPathology();
     }
 
     // Dynamic Pathology Overlay Builders
@@ -1546,20 +1587,26 @@ window.MacroEyeballBuilder = (function () {
 
     rebuildGeometry();
 
-    // Smooth exploded-view & floater drift interpolation each frame
+    const structureEntries = Object.entries(structureGroups);
+
+    // Zero-allocation exploded-view & floater drift interpolation each frame
     function updateFrame(dt, elapsed = 0) {
       const isExploded = state.viewMode === "exploded";
-      Object.entries(structureGroups).forEach(([id, grp]) => {
-        const meta = window.EYEBALL_ANATOMY.structures[id];
-        const target = isExploded && meta.explodeOffset
-          ? new THREE.Vector3(...meta.explodeOffset)
-          : new THREE.Vector3(0, 0, 0);
-        grp.position.lerp(target, Math.min(1, dt * 6.5));
-      });
+      const lerpAlpha = Math.min(1, dt * 7.5);
+      for (let i = 0; i < structureEntries.length; i++) {
+        const [id, grp] = structureEntries[i];
+        const target = isExploded ? _explodeTargets[id] : _zeroVec;
+        if (grp.position.distanceToSquared(target) > 1e-6) {
+          grp.position.lerp(target, lerpAlpha);
+        } else if (!grp.position.equals(target)) {
+          grp.position.copy(target);
+        }
+      }
 
       if (floaterItems.length > 0) {
-        const pupilOrigin = new THREE.Vector3(0, 0, 0.85);
-        floaterItems.forEach((item) => {
+        const pupilLenSq = _pupilOrigin.lengthSq();
+        for (let i = 0; i < floaterItems.length; i++) {
+          const item = floaterItems[i];
           item.mesh.position.set(
             item.basePos.x + Math.sin(elapsed * 0.9 + item.phase) * item.amp,
             item.basePos.y + Math.cos(elapsed * 0.75 + item.phase) * item.amp,
@@ -1567,70 +1614,69 @@ window.MacroEyeballBuilder = (function () {
           );
           item.mesh.rotation.z = elapsed * 0.25 + item.phase;
           if (item.shadow) {
-            const rayDir = item.mesh.position.clone().sub(pupilOrigin).normalize();
-            const b = pupilOrigin.dot(rayDir);
-            const cVal = pupilOrigin.lengthSq() - 1.018 * 1.018;
+            _rayDir.subVectors(item.mesh.position, _pupilOrigin).normalize();
+            const b = _pupilOrigin.dot(_rayDir);
+            const cVal = pupilLenSq - 1.018 * 1.018;
             const disc = b * b - cVal;
             if (disc > 0) {
               const tHit = -b + Math.sqrt(disc);
-              item.shadow.position.copy(pupilOrigin).addScaledVector(rayDir, tHit);
-              item.shadow.lookAt(0, 0, 0);
+              item.shadow.position.copy(_pupilOrigin).addScaledVector(_rayDir, tHit);
+              item.shadow.lookAt(_zeroVec);
             }
           }
-        });
+        }
       }
       if (rdBillowMesh) {
         const s = 1 + Math.sin(elapsed * 1.8) * 0.006;
-        rdBillowMesh.scale.set(s, s, s);
+        rdBillowMesh.scale.setScalar(s);
+      }
+    }
+
+    function rebuildActivePathologyOnly(prevPathology, nextPathology) {
+      const affected = new Set([prevPathology, nextPathology]);
+      if (affected.has("cataract")) rebuildLensAndCiliary();
+      if (affected.has("pvd")) rebuildVitreousAndPVD();
+      if (affected.has("retinal_detachment")) rebuildRetinaPathology();
+      if (affected.has("epiretinal_membrane") || affected.has("macular_hole")) {
+        rebuildFoveaPathology();
       }
     }
 
     function setParams(next) {
-      let needRebuild = false;
       if (next.viewMode !== undefined && next.viewMode !== state.viewMode) {
+        const prevCut = state.viewMode !== "whole";
         state.viewMode = next.viewMode;
-        needRebuild = true;
-      }
-      if (next.pupilLight !== undefined && Math.abs(next.pupilLight - state.pupilLight) > 0.005) {
-        state.pupilLight = next.pupilLight;
-        clearDisposableGroup(structureGroups.iris);
-        const irisMesh = new THREE.Mesh(
-          createIrisGeometry(THREE, state.pupilLight, state.viewMode !== "whole"),
-          materials.iris
-        );
-        irisMesh.position.set(0, 0, 0.855);
-        irisMesh.userData = { structureId: "iris" };
-        structureGroups.iris.add(irisMesh);
-      }
-      if (next.accommodation !== undefined && Math.abs(next.accommodation - state.accommodation) > 0.005) {
-        state.accommodation = next.accommodation;
-        if (state.pathology === "cataract") {
-          needRebuild = true;
-        } else {
-          clearDisposableGroup(structureGroups.lens);
-          const lensMesh = new THREE.Mesh(
-            createLensGeometry(THREE, state.accommodation),
-            materials.lens
-          );
-          lensMesh.position.set(0, 0, 0.565);
-          lensMesh.userData = { structureId: "lens" };
-          structureGroups.lens.add(lensMesh);
-
-          clearDisposableGroup(structureGroups.ciliary);
-          structureGroups.ciliary.add(
-            createCiliaryAndZonules(THREE, state.viewMode !== "whole", state.accommodation)
-          );
+        const nextCut = state.viewMode !== "whole";
+        if (prevCut !== nextCut) {
+          rebuildStaticShells();
+          rebuildIris();
+          rebuildLensAndCiliary();
+          rebuildVitreousAndPVD();
         }
       }
-      if (next.pathology !== undefined && next.pathology !== state.pathology) {
-        state.pathology = next.pathology;
-        needRebuild = true;
+
+      if (next.pupilLight !== undefined && Math.abs(next.pupilLight - state.pupilLight) > 0.005) {
+        state.pupilLight = next.pupilLight;
+        rebuildIris();
       }
-      if (next.pathologySeverity !== undefined && Math.abs(next.pathologySeverity - state.pathologySeverity) > 0.005) {
-        state.pathologySeverity = next.pathologySeverity;
-        needRebuild = true;
+
+      if (next.accommodation !== undefined && Math.abs(next.accommodation - state.accommodation) > 0.005) {
+        state.accommodation = next.accommodation;
+        rebuildLensAndCiliary();
       }
-      if (needRebuild) rebuildGeometry();
+
+      const prevPath = state.pathology;
+      const pathChanged = next.pathology !== undefined && next.pathology !== state.pathology;
+      const sevChanged =
+        next.pathologySeverity !== undefined &&
+        Math.abs(next.pathologySeverity - state.pathologySeverity) > 0.005;
+
+      if (pathChanged) state.pathology = next.pathology;
+      if (sevChanged) state.pathologySeverity = next.pathologySeverity;
+
+      if (pathChanged || sevChanged) {
+        rebuildActivePathologyOnly(prevPath, state.pathology);
+      }
     }
 
     return {

@@ -41,7 +41,7 @@ window.EyeballApp = (function () {
     const container = document.getElementById("canvas-container");
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
@@ -55,10 +55,12 @@ window.EyeballApp = (function () {
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.065;
+    controls.dampingFactor = 0.055;
+    controls.rotateSpeed = 0.78;
+    controls.zoomSpeed = 1.05;
+    controls.panSpeed = 0.8;
     controls.minDistance = 0.85;
     controls.maxDistance = 10.5;
-    controls.zoomSpeed = 0.9;
 
     // Studio & Anatomical Illumination
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b4b, 0.95);
@@ -103,10 +105,19 @@ window.EyeballApp = (function () {
       pathologySeverity: 0
     };
 
-    // Camera Tween State
+    // Camera Tween & Drag State
     let camTween = null;
+    let isPointerDragging = false;
     controls.addEventListener("start", () => {
       camTween = null;
+      isPointerDragging = true;
+      hideTooltip();
+    });
+    controls.addEventListener("end", () => {
+      isPointerDragging = false;
+    });
+    window.addEventListener("pointerup", () => {
+      isPointerDragging = false;
     });
 
     function startCameraTween(targetPos, lookAtTarget, duration = 0.65) {
@@ -174,8 +185,11 @@ window.EyeballApp = (function () {
 
     // Build Left Structure Tree UI
     const structureListEl = document.getElementById("structure-list");
+    const structItemMap = new Map();
+
     function renderStructureTree() {
       structureListEl.innerHTML = "";
+      structItemMap.clear();
       ANATOMY.groups.forEach((grp) => {
         const heading = document.createElement("div");
         heading.className = "group-label";
@@ -230,13 +244,13 @@ window.EyeballApp = (function () {
             });
 
             structureListEl.appendChild(row);
+            structItemMap.set(s.id, row);
           });
       });
     }
 
     function updateTreeSelectionClasses() {
-      document.querySelectorAll(".struct-item").forEach((el) => {
-        const id = el.dataset.id;
+      structItemMap.forEach((el, id) => {
         el.classList.toggle("selected", id === appState.selectedId);
         el.classList.toggle("hovered", id === appState.hoveredId);
       });
@@ -277,7 +291,7 @@ window.EyeballApp = (function () {
             <div class="pathology-banner" style="border-color:${activePath.color}66;">
               <div class="pathology-banner-head">
                 <span class="pathology-banner-title" style="color:${activePath.color};">${activePath.name}</span>
-                <span class="pathology-stage-pill">${activePath.stages[stIdx]}</span>
+                <span class="pathology-stage-pill" id="pathology-stage-pill">${activePath.stages[stIdx]}</span>
               </div>
               <div class="pathology-line"><strong>Symptoms:</strong> ${activePath.symptoms}</div>
               <div class="pathology-line"><strong>3D Macro Mechanism:</strong> ${activePath.macroMechanism}</div>
@@ -458,13 +472,39 @@ window.EyeballApp = (function () {
       }
     }
 
-    // Multi-Scale Scene Transition (Macro <-> Tissue <-> Molecular)
+    // Multi-Scale Scene Transition with LRU Micro-Scene Cache (instant re-entry)
     const diveOverlay = document.getElementById("dive-overlay");
+    const microSceneCache = new Map();
+    const MAX_MICRO_CACHE = 6;
+
+    function getOrBuildMicroScene(structureId, scaleLevel) {
+      const key = `${structureId}:${scaleLevel}`;
+      if (microSceneCache.has(key)) {
+        const cached = microSceneCache.get(key);
+        microSceneCache.delete(key);
+        microSceneCache.set(key, cached);
+        cached.root.visible = true;
+        return cached;
+      }
+      const built = window.MicroSceneBuilder.buildScene(THREE, structureId, scaleLevel);
+      scene.add(built.root);
+      microSceneCache.set(key, built);
+      if (microSceneCache.size > MAX_MICRO_CACHE) {
+        const oldestKey = microSceneCache.keys().next().value;
+        const oldest = microSceneCache.get(oldestKey);
+        microSceneCache.delete(oldestKey);
+        scene.remove(oldest.root);
+        oldest.dispose();
+      }
+      return built;
+    }
+
     function transitionToScale(targetScale, structureId = appState.selectedId || "retina") {
       if (appState.isTransitioning) return;
       appState.isTransitioning = true;
       appState.wheelAccum = 0;
       hideDiveIndicator();
+      hideTooltip();
 
       appState.selectedId = structureId;
       appState.hoveredId = null;
@@ -476,8 +516,7 @@ window.EyeballApp = (function () {
       setTimeout(() => {
         clearHighlights();
         if (appState.activeMicro) {
-          scene.remove(appState.activeMicro.root);
-          appState.activeMicro.dispose();
+          appState.activeMicro.root.visible = false;
           appState.activeMicro = null;
         }
 
@@ -490,19 +529,14 @@ window.EyeballApp = (function () {
         if (targetScale === "macro") {
           macro.root.visible = true;
           controls.minDistance = 0.85;
-          controls.maxDistance = 7.2;
+          controls.maxDistance = 10.5;
           const s = ANATOMY.structures[structureId];
           camera.position.set(...s.cameraPos);
           controls.target.set(...s.focusTarget);
           controls.update();
         } else {
           macro.root.visible = false;
-          appState.activeMicro = window.MicroSceneBuilder.buildScene(
-            THREE,
-            structureId,
-            targetScale
-          );
-          scene.add(appState.activeMicro.root);
+          appState.activeMicro = getOrBuildMicroScene(structureId, targetScale);
           controls.minDistance = 1.15;
           controls.maxDistance = 6.2;
           camera.position.set(2.45, 1.55, 3.05);
@@ -523,33 +557,45 @@ window.EyeballApp = (function () {
         setTimeout(() => {
           diveOverlay.classList.remove("active");
           appState.isTransitioning = false;
-        }, 160);
-      }, 180);
+        }, 100);
+      }, 110);
     }
 
-    // Dynamic Physical Scale Readout Update
+    // Dynamic Physical Scale Readout Update (DOM writes skipped when unchanged)
     const scaleValueEl = document.getElementById("scale-value-text");
     const magValueEl = document.getElementById("mag-value-text");
+    let lastScaleText = "";
+    let lastMagText = "";
     function updateScaleReadout() {
       const dist = camera.position.distanceTo(controls.target);
       const s = ANATOMY.structures[appState.selectedId || "retina"];
+      let nextScale = "";
+      let nextMag = "";
       if (appState.scale === "macro") {
-        const mm = Math.max(1.5, (dist * 4.2)).toFixed(1);
+        const mm = Math.max(1.5, dist * 4.2).toFixed(1);
         const mag = Math.max(1, Math.round(14 / Math.max(0.8, dist)));
-        scaleValueEl.textContent = `${mm} mm`;
-        magValueEl.textContent = `${mag}× Macro`;
+        nextScale = `${mm} mm`;
+        nextMag = `${mag}× Macro`;
       } else if (appState.scale === "tissue") {
         const baseUm = parseFloat(s.tissue.scaleBar) || 50;
         const um = Math.max(5, Math.round((baseUm * dist) / 3.2));
         const mag = Math.round(1400 / Math.max(1.0, dist));
-        scaleValueEl.textContent = `${um} µm`;
-        magValueEl.textContent = `${mag}× Optical`;
+        nextScale = `${um} µm`;
+        nextMag = `${mag}× Optical`;
       } else {
         const baseNm = parseFloat(s.molecular.scaleBar) || 5;
-        const nm = Math.max(0.8, ((baseNm * dist) / 3.2)).toFixed(1);
+        const nm = Math.max(0.8, (baseNm * dist) / 3.2).toFixed(1);
         const magM = (4.2 / Math.max(1.0, dist)).toFixed(1);
-        scaleValueEl.textContent = `${nm} nm`;
-        magValueEl.textContent = `${magM}M× Cryo-EM`;
+        nextScale = `${nm} nm`;
+        nextMag = `${magM}M× Cryo-EM`;
+      }
+      if (nextScale !== lastScaleText) {
+        lastScaleText = nextScale;
+        scaleValueEl.textContent = nextScale;
+      }
+      if (nextMag !== lastMagText) {
+        lastMagText = nextMag;
+        magValueEl.textContent = nextMag;
       }
     }
 
@@ -724,19 +770,23 @@ window.EyeballApp = (function () {
       }
     }
 
+    let lastTooltipKey = "";
     function showTooltip(x, y, color, title, sub, hint) {
-      tooltipEl.innerHTML = `
-        <div class="tt-head">
-          <span class="swatch" style="background:${color}; box-shadow:0 0 8px ${color}"></span>
-          <span>${title}</span>
-        </div>
-        <div class="tt-sub">${sub}</div>
-        <div class="tt-hint">${hint}</div>
-      `;
+      const key = `${title}|${sub}|${hint}`;
+      if (key !== lastTooltipKey) {
+        lastTooltipKey = key;
+        tooltipEl.innerHTML = `
+          <div class="tt-head">
+            <span class="swatch" style="background:${color}; box-shadow:0 0 8px ${color}"></span>
+            <span>${title}</span>
+          </div>
+          <div class="tt-sub">${sub}</div>
+          <div class="tt-hint">${hint}</div>
+        `;
+      }
       const clampedX = Math.min(window.innerWidth - 280, x);
       const clampedY = Math.min(window.innerHeight - 110, y);
-      tooltipEl.style.left = `${clampedX}px`;
-      tooltipEl.style.top = `${clampedY}px`;
+      tooltipEl.style.transform = `translate3d(${clampedX + 16}px, ${clampedY + 16}px, 0)`;
       tooltipEl.classList.add("visible");
     }
 
@@ -744,11 +794,19 @@ window.EyeballApp = (function () {
       tooltipEl.classList.remove("visible");
     }
 
+    let pendingRaycast = false;
+    let pointerClientX = 0;
+    let pointerClientY = 0;
+
     renderer.domElement.addEventListener("pointermove", (e) => {
-      performRaycast(e.clientX, e.clientY);
+      if (isPointerDragging) return;
+      pointerClientX = e.clientX;
+      pointerClientY = e.clientY;
+      pendingRaycast = true;
     });
 
     renderer.domElement.addEventListener("pointerleave", () => {
+      pendingRaycast = false;
       hideTooltip();
     });
 
@@ -813,22 +871,30 @@ window.EyeballApp = (function () {
 
     const pupilSlider = document.getElementById("slider-pupil");
     const pupilVal = document.getElementById("val-pupil");
+    let pupilRaf = 0;
     pupilSlider.addEventListener("input", () => {
       const v = parseFloat(pupilSlider.value);
-      const mm = (8.0 - v * 6.0).toFixed(1);
-      pupilVal.textContent = `${mm} mm`;
-      macro.setParams({ pupilLight: v });
-      sync3DHighlights();
+      pupilVal.textContent = `${(8.0 - v * 6.0).toFixed(1)} mm`;
+      if (pupilRaf) return;
+      pupilRaf = requestAnimationFrame(() => {
+        pupilRaf = 0;
+        macro.setParams({ pupilLight: parseFloat(pupilSlider.value) });
+        sync3DHighlights();
+      });
     });
 
     const accomSlider = document.getElementById("slider-accom");
     const accomVal = document.getElementById("val-accom");
+    let accomRaf = 0;
     accomSlider.addEventListener("input", () => {
       const v = parseFloat(accomSlider.value);
-      const diopters = Math.round(15 + v * 15);
-      accomVal.textContent = `${diopters} D`;
-      macro.setParams({ accommodation: v });
-      sync3DHighlights();
+      accomVal.textContent = `${Math.round(15 + v * 15)} D`;
+      if (accomRaf) return;
+      accomRaf = requestAnimationFrame(() => {
+        accomRaf = 0;
+        macro.setParams({ accommodation: parseFloat(accomSlider.value) });
+        sync3DHighlights();
+      });
     });
 
     const pathSlider = document.getElementById("slider-pathology");
@@ -837,26 +903,33 @@ window.EyeballApp = (function () {
 
     function setPathology(pathId, severity, glideCamera = true) {
       const pMeta = ANATOMY.pathologies[pathId] || ANATOMY.pathologies.none;
+      const prevPath = appState.pathology;
+      const prevActive = prevPath !== "none" && appState.pathologySeverity > 0.02;
+
       appState.pathology = pMeta.id;
       appState.pathologySeverity = pMeta.id === "none" ? 0 : severity;
+      const isActive = appState.pathology !== "none" && appState.pathologySeverity > 0.02;
 
       pathSlider.value = appState.pathologySeverity;
       pathPct.textContent = `${Math.round(appState.pathologySeverity * 100)}%`;
 
-      if (pMeta.id === "none" || appState.pathologySeverity <= 0.02) {
+      const stIdx = Math.min(
+        pMeta.stages.length - 1,
+        Math.floor(appState.pathologySeverity * pMeta.stages.length)
+      );
+
+      if (!isActive) {
         pathLabel.textContent = "Healthy";
       } else {
-        const stIdx = Math.min(
-          pMeta.stages.length - 1,
-          Math.floor(appState.pathologySeverity * pMeta.stages.length)
-        );
         pathLabel.textContent = pMeta.shortName;
         pathLabel.title = pMeta.stages[stIdx];
       }
 
-      document.querySelectorAll("[data-pathology]").forEach((btn) => {
-        btn.classList.toggle("path-active", btn.dataset.pathology === appState.pathology);
-      });
+      if (prevPath !== appState.pathology) {
+        document.querySelectorAll("[data-pathology]").forEach((btn) => {
+          btn.classList.toggle("path-active", btn.dataset.pathology === appState.pathology);
+        });
+      }
 
       macro.setParams({
         pathology: appState.pathology,
@@ -864,21 +937,30 @@ window.EyeballApp = (function () {
       });
 
       if (pMeta.id !== "none" && pMeta.targetStructure) {
-        appState.selectedId = pMeta.targetStructure;
-        updateTreeSelectionClasses();
-      } else if (pMeta.id === "none") {
+        if (appState.selectedId !== pMeta.targetStructure) {
+          appState.selectedId = pMeta.targetStructure;
+          updateTreeSelectionClasses();
+        }
+      } else if (pMeta.id === "none" && appState.selectedId !== "retina") {
         appState.selectedId = "retina";
         updateTreeSelectionClasses();
       }
 
       sync3DHighlights();
-      renderInspector();
+
+      // Update stage pill in-place while scrubbing severity to avoid full inspector DOM rebuild
+      if (prevPath === appState.pathology && prevActive === isActive) {
+        const pill = document.getElementById("pathology-stage-pill");
+        if (pill) pill.textContent = pMeta.stages[stIdx];
+      } else {
+        renderInspector();
+      }
 
       if (glideCamera && appState.scale === "macro") {
         startCameraTween(
           new THREE.Vector3(...pMeta.cameraPos),
           new THREE.Vector3(...pMeta.focusTarget),
-          0.75
+          0.70
         );
       }
     }
@@ -891,17 +973,23 @@ window.EyeballApp = (function () {
       });
     });
 
+    let pathRaf = 0;
     pathSlider.addEventListener("input", () => {
-      const v = parseFloat(pathSlider.value);
-      const pid = appState.pathology === "none" && v > 0.02 ? "pvd" : appState.pathology;
-      setPathology(pid, v, false);
+      if (pathRaf) return;
+      pathRaf = requestAnimationFrame(() => {
+        pathRaf = 0;
+        const v = parseFloat(pathSlider.value);
+        const pid = appState.pathology === "none" && v > 0.02 ? "pvd" : appState.pathology;
+        setPathology(pid, v, false);
+      });
     });
 
-    // Bottom Bar Controls
+    // Bottom Bar Controls (smooth tweened zoom)
     document.getElementById("btn-zoom-in").onclick = () => {
       const dir = new THREE.Vector3().subVectors(controls.target, camera.position);
       if (dir.length() > controls.minDistance + 0.25) {
-        camera.position.addScaledVector(dir, 0.22);
+        const nextPos = camera.position.clone().addScaledVector(dir, 0.28);
+        startCameraTween(nextPos, controls.target.clone(), 0.28);
       } else if (appState.scale === "macro") {
         transitionToScale("tissue", appState.selectedId);
       } else if (appState.scale === "tissue") {
@@ -912,7 +1000,8 @@ window.EyeballApp = (function () {
     document.getElementById("btn-zoom-out").onclick = () => {
       const dir = new THREE.Vector3().subVectors(camera.position, controls.target);
       if (dir.length() < controls.maxDistance - 0.5) {
-        camera.position.addScaledVector(dir, 0.26);
+        const nextPos = camera.position.clone().addScaledVector(dir, 0.32);
+        startCameraTween(nextPos, controls.target.clone(), 0.28);
       } else if (appState.scale === "molecular") {
         transitionToScale("tissue", appState.selectedId);
       } else if (appState.scale === "tissue") {
@@ -977,10 +1066,15 @@ window.EyeballApp = (function () {
       const dt = Math.min(0.05, clock.getDelta());
       const elapsed = clock.elapsedTime;
 
+      if (pendingRaycast && !isPointerDragging) {
+        pendingRaycast = false;
+        performRaycast(pointerClientX, pointerClientY);
+      }
+
       if (camTween) {
         camTween.elapsed += dt;
         const t = Math.min(1, camTween.elapsed / camTween.duration);
-        const ease = 1 - Math.pow(1 - t, 3);
+        const ease = 1 - Math.pow(1 - t, 4);
         camera.position.lerpVectors(camTween.startPos, camTween.endPos, ease);
         controls.target.lerpVectors(camTween.startTarget, camTween.endTarget, ease);
         if (t >= 1) camTween = null;
