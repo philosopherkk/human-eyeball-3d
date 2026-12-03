@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3D Human Eyeball Explorer — Macro, Tissue &amp; Molecular (Three.js)</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- WebGL 3D Viewport -->
+  <div id="canvas-container"></div>
+  <div id="dive-overlay"></div>
+
+  <!-- Top Scale & Magnification Header -->
+  <header id="top-bar">
+    <div class="glass-panel brand-pill">
+      <span class="brand-dot"></span>
+      <div>
+        <div class="brand-title">Human Ocular Atlas 3D</div>
+        <div class="brand-sub">Three.js + three.json Multi-Scale Model</div>
+      </div>
+    </div>
+
+    <nav class="glass-panel scale-stepper" aria-label="Biological Scale Switcher">
+      <button class="scale-tab active" data-scale="macro">
+        <span>01 • Macro Eyeball</span>
+        <span class="scale-mag">24 mm</span>
+      </button>
+      <button class="scale-tab" data-scale="tissue">
+        <span>02 • Tissue / Cellular</span>
+        <span class="scale-mag">~50 µm</span>
+      </button>
+      <button class="scale-tab" data-scale="molecular">
+        <span>03 • Molecular / Nanoscale</span>
+        <span class="scale-mag">~3 nm</span>
+      </button>
+    </nav>
+
+    <div class="glass-panel readout-pill">
+      <div>
+        <div style="font-size:10px; color:#94a3b8;">Magnification</div>
+        <div id="mag-value-text" style="font-weight:700; color:#e2e8f0;">4× Macro</div>
+      </div>
+      <div class="scale-ruler">
+        <span id="scale-value-text" style="font-family:monospace; font-size:11px; color:#7dd3fc;">10.0 mm</span>
+        <div class="ruler-bar"></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Left Anatomical Explorer & Physiological Controls -->
+  <aside id="left-dock" class="glass-panel">
+    <div class="dock-section" id="macro-controls-section">
+      <div class="section-heading">
+        <span>Dissection Mode</span>
+        <span>3D Globe</span>
+      </div>
+      <div class="mode-row">
+        <button class="seg-btn active" data-viewmode="cutaway">Cutaway</button>
+        <button class="seg-btn" data-viewmode="whole">Whole Eye</button>
+        <button class="seg-btn" data-viewmode="exploded">Exploded</button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>Pupil Light Reflex</span>
+          <span id="val-pupil" style="font-family:monospace; color:#7dd3fc;">5.3 mm</span>
+        </div>
+        <input id="slider-pupil" type="range" min="0" max="1" step="0.01" value="0.45" />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label">
+          <span>Lens Accommodation</span>
+          <span id="val-accom" style="font-family:monospace; color:#7dd3fc;">18 D</span>
+        </div>
+        <input id="slider-accom" type="range" min="0" max="1" step="0.01" value="0.18" />
+      </div>
+    </div>
+
+    <div class="dock-section" style="padding-bottom:6px; border-bottom:none;">
+      <div class="section-heading" style="margin-bottom:0;">
+        <span>Ocular Structures (11)</span>
+        <span>Cursor / Click</span>
+      </div>
+    </div>
+    <div id="structure-list"></div>
+  </aside>
+
+  <!-- Right Multi-Scale Structure Inspector -->
+  <aside id="right-inspector" class="glass-panel">
+    <div id="inspector-scroll"></div>
+  </aside>
+
+  <!-- Floating 3D Cursor Raycast Tooltip -->
+  <div id="cursor-tooltip"></div>
+
+  <!-- Continuous Scroll-Dive Progress Toast -->
+  <div id="scroll-dive-indicator" class="glass-panel">
+    <span id="dive-indicator-label">Zooming into Tissue Level...</span>
+    <div class="dive-meter-track">
+      <div class="dive-meter-fill" id="dive-meter-fill"></div>
+    </div>
+  </div>
+
+  <!-- Bottom Camera & Export Toolbar -->
+  <footer id="bottom-bar" class="glass-panel">
+    <button class="ctrl-btn" id="btn-zoom-in" title="Zoom In (or Dive Deeper)">＋ Zoom In</button>
+    <button class="ctrl-btn" id="btn-zoom-out" title="Zoom Out (or Ascend Scale)">－ Zoom Out</button>
+    <div class="divider-v"></div>
+    <button class="ctrl-btn" id="btn-peek-layer" title="Cycle Structures (or press Tab over overlapping layers)">Next Structure</button>
+    <button class="ctrl-btn" id="btn-autorotate">Auto-Rotate</button>
+    <button class="ctrl-btn" id="btn-reset-cam">Reset View</button>
+    <div class="divider-v"></div>
+    <button class="ctrl-btn" id="btn-export-json" title="Download Three.js ObjectLoader JSON">Export three.json</button>
+  </footer>
+
+  <!-- Modular Classic Scripts (works over both file:// and http:// with zero CORS errors) -->
+  <script src="./js/three-json-schema.js"></script>
+  <script src="./js/anatomy-data.js"></script>
+  <script src="./js/macro-eyeball.js"></script>
+  <script src="./js/micro-scenes.js"></script>
+  <script src="./js/app.js"></script>
+
+  <!-- Three.js ES Module Bootstrap -->
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    window.EyeballApp.init({ THREE, OrbitControls });
+  </script>
+</body>
+</html>
